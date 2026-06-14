@@ -162,6 +162,8 @@ function J.use(state, hand_index, ctx)
   end
 
   state.jokers.used_this_turn = true
+  -- v4.4 Fix 1D: the hand may have shrunk below the cap → release overcap slots.
+  J.sync_overcap(state)
   return result
 end
 
@@ -176,7 +178,11 @@ end
 function J.gain_joker(state, rng, ctx, opts)
   opts = opts or {}
   local at_cap = #state.jokers.hand >= current_hand_cap(state)
-  if at_cap and not opts.allow_overflow then
+  -- v4.4 Fix 1D: do not replenish while over the cap (overcap_count > 0) unless
+  -- this gain is an explicit overflow (Fibonacci). at_cap already covers this,
+  -- but the overcap gate is the spec's mechanism.
+  local over = (state.jokers.overcap_count or 0) > 0
+  if (at_cap or over) and not opts.allow_overflow then
     -- Peek what would have been drawn so the caller can report it, then leave it
     -- on the pool (it is not consumed — the draw simply did not land).
     J.ensure_pool(state, rng, 1)
@@ -191,15 +197,14 @@ function J.gain_joker(state, rng, ctx, opts)
     if def and def.jtype == "triggered" and def.effect == "golden" then
       FX.golden(state, ctx or { rng = rng })
     end
-    -- 2.13: Fibonacci records the number of marked hands at acquisition time
-    -- (FIFO; consumed on use). ctx.playedHands is supplied by main.lua.
+    -- v4.4 Fix 1A: Fibonacci freezes the count of checked categories at the
+    -- moment of acquisition (clamped 0..8). Single stored value per the spec.
     if jid == "fibonacci" then
       local count = 0
       if ctx and ctx.playedHands then
         for _, v in pairs(ctx.playedHands) do if v then count = count + 1 end end
       end
-      state.jokers.fib_counts = state.jokers.fib_counts or {}
-      table.insert(state.jokers.fib_counts, count)
+      state.jokers.fibonacci_stored_count = math.max(0, math.min(8, count))
     end
   end
   return jid
@@ -217,6 +222,7 @@ function J.gain_from_pool(state, n, rng, ctx, opts)
       break  -- stop early once the hand is full
     end
   end
+  J.sync_overcap(state)  -- v4.4 Fix 1D: keep overcap_count in step with the hand
 end
 
 -- Convenience for UI/debug: returns shallow copies
@@ -229,10 +235,18 @@ function J.snapshot(state)
   }
 end
 
--- v4.3 #5: number of jokers held above the base cap of 5. While > 0, normal
--- pool gains do not land (current_hand_cap stays 5, so gain_joker refuses), which
--- is exactly the "over-cap jokers do not regenerate until hand ≤ 5" rule.
+-- v4.3 #5 / v4.4 Fix 1D: number of jokers held above the base cap of 5. While
+-- > 0, normal pool gains do not land (gain_joker refuses), which is exactly the
+-- "over-cap jokers do not regenerate until hand ≤ 5" rule. The value is stored on
+-- S.jokers.overcap_count (save/loaded) and kept in sync by J.sync_overcap.
+function J.sync_overcap(state)
+  if not (state.jokers and state.jokers.hand) then return end
+  state.jokers.overcap_count = math.max(0, #state.jokers.hand - 5)
+end
+
 function J.overcap_count(state)
+  local stored = state.jokers and state.jokers.overcap_count
+  if stored ~= nil then return stored end
   local n = (state.jokers and state.jokers.hand and #state.jokers.hand) or 0
   return math.max(0, n - 5)
 end
@@ -266,7 +280,7 @@ end
 -- v4.3 #1: clear EVERY threshold-scoped active/timed joker effect. Called on
 -- threshold advance so nothing carries over. Exhaustive over the fields written
 -- by joker_effects.lua. Does NOT touch the joker hand itself or per-instance data
--- still tied to held jokers (fib_counts) other than as noted.
+-- still tied to held jokers (fibonacci_stored_count, overcap_count) other than as noted.
 function J.reset_active_effects(state)
   state.active_effects = {}  -- timed effects: anti shield, purge, cybernetic, galaxy mult
   local jk = state.jokers

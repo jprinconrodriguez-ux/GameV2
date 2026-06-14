@@ -24,8 +24,9 @@ end
 do
   local S = {}
   Jokers.init(S, love.math)
-  Jokers.gain_from_pool(S, 2, love.math)
-  assert(#S.jokers.hand >= 2, "need two jokers for test")
+  -- Deterministic hand (Skull always succeeds) so this tests the one-per-turn
+  -- limiter, not whichever random joker happened to be drawn.
+  S.jokers.hand = { "skull", "skull" }
   local r1 = Jokers.use(S, 1, {})
   assert(r1.ok, "first joker should succeed")
   local r2 = Jokers.use(S, 1, {})
@@ -925,13 +926,13 @@ do
   gained = 0; ctx.fib_count = 12
   FX.fibonacci(S, ctx)
   assert(gained == 8, "fibonacci award must clamp to max 8, got "..gained)
-  -- Recording at acquisition: gaining a Fibonacci stores the current marked count.
+  -- v4.4 Fix 1A: gaining a Fibonacci freezes the marked count in a single field.
   local S2 = {}
   Jokers.init(S2, love.math)
   S2.jokers.pool = { "fibonacci" }  -- force the next pool draw to be Fibonacci
   Jokers.gain_joker(S2, love.math, { playedHands = { ["Pair"]=true, ["Flush"]=true } })
-  assert(S2.jokers.fib_counts and S2.jokers.fib_counts[1] == 2,
-    "acquiring Fibonacci should record the marked-hand count (2)")
+  assert(S2.jokers.fibonacci_stored_count == 2,
+    "acquiring Fibonacci should store the marked-hand count (2), got "..tostring(S2.jokers.fibonacci_stored_count))
 end
 print("2.13 fibonacci acquisition count: passed")
 
@@ -1082,7 +1083,8 @@ do
   S.meta.streak = 4
   S.jokers.fourofclubs_active = true
   S.jokers.food_acquired = true
-  S.jokers.fib_counts = { 2, 5 }
+  S.jokers.fibonacci_stored_count = 3
+  S.jokers.overcap_count = 2
   S.jokers.steal_disabled = { "bicycle" }
   S.jokers.pool = { "skull", "bee" }
 
@@ -1094,7 +1096,8 @@ do
   assert(S2.meta.streak == 4, "streak lost in round trip")
   assert(S2.jokers.fourofclubs_active == true, "fourofclubs_active lost in round trip")
   assert(S2.jokers.food_acquired == true, "food_acquired lost in round trip")
-  assert(S2.jokers.fib_counts[1] == 2 and S2.jokers.fib_counts[2] == 5, "fib_counts lost")
+  assert(S2.jokers.fibonacci_stored_count == 3, "fibonacci_stored_count lost")
+  assert(S2.jokers.overcap_count == 2, "overcap_count lost")
   assert(S2.jokers.steal_disabled[1] == "bicycle", "steal_disabled lost")
   assert(S2.jokers.pool[1] == "skull" and S2.jokers.pool[2] == "bee", "pool lost")
 end
@@ -1189,5 +1192,38 @@ do
   assert(Deck.is_game_over(deck, 0) == false, "cards in discard can still be drawn → not over")
 end
 print("v4.3 #6 game over condition: passed")
+
+-- ── v4.4 Fix 1: Fibonacci stored count, use award, cap bypass, overcap_count ──
+do
+  local S = {}
+  Jokers.init(S, love.math)
+  -- Acquire Fibonacci with 3 checked categories while 4 jokers are held → the
+  -- stored count freezes at 3 (Step A) and the hand becomes 5.
+  S.jokers.hand = { "skull", "skull", "skull", "skull" }
+  S.jokers.pool = { "fibonacci" }
+  Jokers.gain_joker(S, love.math, { playedHands = { ["Pair"]=true, ["Flush"]=true, ["Straight"]=true } })
+  assert(S.jokers.fibonacci_stored_count == 3, "Step A: stored count should freeze at 3")
+  assert(#S.jokers.hand == 5, "hand should be 5 after acquiring Fibonacci")
+
+  -- Use (Step C): award stored_count jokers, bypassing the cap (Step D).
+  Jokers.gain_from_pool(S, S.jokers.fibonacci_stored_count, love.math, nil, { allow_overflow = true })
+  assert(#S.jokers.hand == 8, "Step C: Fibonacci awards 3 jokers past the cap (hand 8)")
+  assert(S.jokers.overcap_count == 3, "Step D: overcap_count should be 3, got "..tostring(S.jokers.overcap_count))
+
+  -- While over the cap, normal pool gains must NOT land (no regeneration).
+  local before = #S.jokers.hand
+  Jokers.gain_from_pool(S, 2, love.math)  -- no overflow
+  assert(#S.jokers.hand == before, "normal gains must not land while overcap_count > 0")
+
+  -- As the hand naturally drops to ≤ 5, overcap clears and gains resume.
+  while #S.jokers.hand > 5 do table.remove(S.jokers.hand) end
+  Jokers.sync_overcap(S)
+  assert(S.jokers.overcap_count == 0, "overcap_count clears once hand ≤ 5")
+  S.jokers.hand = { "skull", "skull" }
+  Jokers.sync_overcap(S)
+  Jokers.gain_from_pool(S, 1, love.math)
+  assert(#S.jokers.hand == 3, "normal gains resume once at/below the cap")
+end
+print("v4.4 fibonacci rework: passed")
 
 print("\nAll tests passed.")

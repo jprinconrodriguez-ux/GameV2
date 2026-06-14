@@ -348,18 +348,13 @@ local function jokerPos(i)
   return x, y
 end
 
--- 2.13: ordinal of the k-th Fibonacci in hand → its stored acquisition count,
--- shown as a small badge. Returns nil for non-Fibonacci jokers.
+-- v4.4 Fix 1B: a Fibonacci card shows its frozen acquisition count as a badge.
+-- Returns nil for non-Fibonacci jokers.
 local function fibBadgeFor(handIndex)
   if not (S.jokers and S.jokers.hand and S.jokers.hand[handIndex] == "fibonacci") then
     return nil
   end
-  local ordinal = 0
-  for i = 1, handIndex do
-    if S.jokers.hand[i] == "fibonacci" then ordinal = ordinal + 1 end
-  end
-  local counts = S.jokers.fib_counts or {}
-  return counts[ordinal]
+  return S.jokers.fibonacci_stored_count
 end
 
 local function drawJoker(jid, i)
@@ -1449,12 +1444,11 @@ function love.keypressed(key)
     else
       local jid = S.jokers.hand[idx]
       local ctx = buildJokerCtx()
-      -- 2.13: Fibonacci uses its acquisition-time count (matched by ordinal).
+      -- v4.4 Fix 1C: Fibonacci awards its frozen acquisition-time count, then the
+      -- stored value is cleared (the joker is consumed by this use).
       if jid == "fibonacci" then
-        local ordinal = 0
-        for i = 1, idx do if S.jokers.hand[i] == "fibonacci" then ordinal = ordinal + 1 end end
-        S.jokers.fib_counts = S.jokers.fib_counts or {}
-        ctx.fib_count = table.remove(S.jokers.fib_counts, ordinal) or 0
+        ctx.fib_count = S.jokers.fibonacci_stored_count or 0
+        S.jokers.fibonacci_stored_count = nil
       end
       local res = Jokers.use(S, idx, ctx)
       selectedJoker = nil

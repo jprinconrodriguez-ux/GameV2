@@ -147,3 +147,41 @@
   `main.lua` input/turn loop; verified by inspection. The underlying logic
   (equal-weight candidates, reset, peacock tally, game-over predicate) is unit
   tested.
+
+## v4.4 — 2026-06-14
+
+### Fibonacci Joker (complete rework to the spec's exact contract)
+- **Step A (acquisition):** When Fibonacci enters `S.jokers.hand`, the number of
+  `true` entries in `GS.playedHands` is frozen into a single field
+  `S.jokers.fibonacci_stored_count` (clamped 0..8). It does not change as more
+  hands are played afterward. (Replaces the previous FIFO `fib_counts` list.)
+- **Step B (display):** The Fibonacci card shows `fibonacci_stored_count` as a
+  top-right badge (`fibBadgeFor` in main.lua).
+- **Step C (use):** Pressing J awards exactly `fibonacci_stored_count` jokers via
+  `Jokers.gain_from_pool(S, count, rng, _, {allow_overflow=true})`, then clears
+  the stored count (the joker is consumed).
+- **Step D (cap bypass / overcap):** Fibonacci may push the hand above 5. The
+  surplus is tracked in `S.jokers.overcap_count` (kept in sync by
+  `Jokers.sync_overcap`, called after every gain and after `Jokers.use`). While
+  `overcap_count > 0` (equivalently hand > 5) normal pool gains refuse to land, so
+  over-cap jokers don't regenerate; the count falls automatically as the hand
+  drops back to ≤ 5, at which point normal gains resume.
+- **Step E (save/load):** `fibonacci_stored_count` and `overcap_count` are now
+  included in the save snapshot and restored on load.
+
+### Peacock Joker (verified correct; no behavioural change needed)
+- **Bug A (tally pollution):** `Jokers.peacock_on_turn(state, isExtra)` returns
+  early on extra turns, so the 5-turn tally (`peacock_tally`) increments only on
+  real turns — already the case since v4.3.
+- **Bug B (turn skip):** `GS.turn` is incremented in exactly one place
+  (`nextTurn`, the non-extra branch); extra turns never touch it. Audited: no
+  other path increments `GS.turn`. Sequence is Turn 24 → Extra → Turn 25.
+
+### Tests
+- Reworked the Fibonacci acquisition test and the save/load round-trip to use
+  `fibonacci_stored_count` / `overcap_count`.
+- Added a v4.4 Fibonacci end-to-end test: stored count freezes at acquisition;
+  use awards that many past the cap; `overcap_count` tracks the surplus; normal
+  gains are blocked while over cap and resume once the hand drops to ≤ 5.
+- Made the "turn flow" (one-joker-per-turn) test deterministic (it previously
+  depended on which random joker was drawn, an occasional false failure).
