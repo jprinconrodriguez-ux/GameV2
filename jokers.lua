@@ -193,21 +193,28 @@ function J.gain_joker(state, rng, ctx, opts)
   local jid = J.draw_from_pool(state, rng)
   if jid then
     table.insert(state.jokers.hand, jid)
-    local def = REG.by_id[jid]
-    if def and def.jtype == "triggered" and def.effect == "golden" then
-      FX.golden(state, ctx or { rng = rng })
-    end
-    -- v4.4 Fix 1A: Fibonacci freezes the count of checked categories at the
-    -- moment of acquisition (clamped 0..8). Single stored value per the spec.
-    if jid == "fibonacci" then
-      local count = 0
-      if ctx and ctx.playedHands then
-        for _, v in pairs(ctx.playedHands) do if v then count = count + 1 end end
-      end
-      state.jokers.fibonacci_stored_count = math.max(0, math.min(8, count))
-    end
+    J.on_acquire(state, jid, ctx or { rng = rng })
   end
   return jid
+end
+
+-- v4.4 Fix 1A: run the side-effects of a joker ENTERING the hand, regardless of
+-- HOW it entered (pool draw, Fibonacci/Angel award, OR the debug inject menu).
+-- This is what was previously missing for direct inserts: Fibonacci froze no
+-- count and Golden never fired. Call this right after inserting `jid` into hand.
+function J.on_acquire(state, jid, ctx)
+  local def = REG.by_id[jid]
+  if def and def.jtype == "triggered" and def.effect == "golden" then
+    FX.golden(state, ctx or {})
+  end
+  -- Fibonacci freezes the count of checked categories at acquisition (0..8).
+  if jid == "fibonacci" then
+    local count = 0
+    if ctx and ctx.playedHands then
+      for _, v in pairs(ctx.playedHands) do if v then count = count + 1 end end
+    end
+    state.jokers.fibonacci_stored_count = math.max(0, math.min(8, count))
+  end
 end
 
 -- Gain n jokers from the pool buffer. Kept for callers that gain several jokers
@@ -266,13 +273,13 @@ function J.eligible_steal_ids(state)
   return ids
 end
 
--- v4.3 #6: Peacock tally. Counts ONLY real (non-extra) turns; returns true when a
--- new extra turn should be granted (every 5 real turns since activation). Extra
--- turns neither increment the tally nor grant another extra (no chaining).
-function J.peacock_on_turn(state, isExtra)
+-- v4.4 Fix 2: Peacock tally. Call this exactly once when a REAL turn finishes
+-- (never for extra turns). It increments the real-turn tally and returns true on
+-- every 5th real turn, meaning an extra turn should be INSERTED before the next
+-- real turn (so the real turn counter is not consumed/skipped).
+function J.peacock_should_extra(state)
   local jk = state.jokers
   if not (jk and jk.peacock_active) then return false end
-  if isExtra then return false end
   jk.peacock_tally = (jk.peacock_tally or 0) + 1
   return (jk.peacock_tally % 5) == 0
 end

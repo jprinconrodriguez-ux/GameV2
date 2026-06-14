@@ -113,12 +113,13 @@ end
 -- Resolve a Steal selection: keep ids[chosen_index] (to hand); the other is
 -- disabled until the next threshold (queued in steal_disabled, re-added to the
 -- pool on threshold advance).
-function E.resolve_steal(state, chosen_index)
+function E.resolve_steal(state, chosen_index, ctx)
   local pending = state.jokers.steal_pending
   if not pending then return { ok=false, msg="Steal: nothing pending." } end
   local kept = pending.ids[chosen_index]
   if kept then
     table.insert(state.jokers.hand, kept)
+    require("jokers").on_acquire(state, kept, ctx)  -- v4.4: fire acquisition hook
   end
   state.jokers.steal_disabled = state.jokers.steal_disabled or {}
   for i, id in ipairs(pending.ids) do
@@ -297,12 +298,13 @@ end
 -- Resolve an Angel copy (2.6): duplicate the chosen joker into hand. The copy is
 -- added even when the hand is at cap (cap bypass, same rule as Fibonacci — the
 -- overflow copy is held but will not regenerate until the hand drops to ≤ 5).
-function E.resolve_angel(state, chosen_index)
+function E.resolve_angel(state, chosen_index, ctx)
   local pending = state.jokers.angel_pending
   if not pending then return { ok=false, msg="Angel: nothing pending." } end
   local id = pending.ids[chosen_index]
   if id then
     table.insert(state.jokers.hand, id)
+    require("jokers").on_acquire(state, id, ctx)  -- v4.4: fire acquisition hook
   end
   state.jokers.angel_pending = nil
   state.jokers.angel_choice_pending = nil

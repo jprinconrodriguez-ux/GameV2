@@ -109,6 +109,7 @@ end
 
 -- Forward declarations
 local nextTurn
+local endTurnAdvance
 local restartGame
 
 -- === SAFE HELPERS ===
@@ -477,7 +478,7 @@ local function enterEndPhase()
   local atkMsg = resolveAttackMsg()
   if atkMsg ~= "" then setStatus(atkMsg) end
   if checkThresholdWin() then return end
-  nextTurn()
+  endTurnAdvance()  -- v4.4 Fix 2: may insert a Peacock extra turn
 end
 
 -- Remove any Bicycle temporary cards still in hand (i.e. not played this turn).
@@ -504,11 +505,9 @@ nextTurn = function(isExtra)
     GS.turn = (GS.turn or 1) + 1
   end
   setStatus(isExtra and "Peacock bonus: extra turn!" or "Your turn.")
-  -- 6: Peacock grants an extra turn every 5 REAL turns. The tally (in jokers.lua)
-  -- ignores extra turns, and the extra turn never increments GS.turn (no skip).
-  if Jokers and Jokers.peacock_on_turn(S, isExtra) then
-    S.jokers.peacock_extra_pending = true
-  end
+  -- v4.4 Fix 2: Peacock extra-turn scheduling is decided at turn-END in
+  -- endTurnAdvance() (not here), so the inserted extra turn never overwrites /
+  -- skips a real turn. nextTurn only owns the GS.turn increment (non-extra only).
   -- Cute Joker safety cleanup: the 6-card two-trips play only lasts the turn
   -- the joker was used.
   if S.jokers then S.jokers.cute_active = nil end
@@ -529,6 +528,20 @@ nextTurn = function(isExtra)
   if Jokers then Jokers.start_turn(S) end
   -- 3.1: at turn start, if the hand is empty and nothing can be drawn, end the run.
   if getHandSize() == 0 then maybeTriggerDepletion() end
+end
+
+-- v4.4 Fix 2: advance the turn after a player action resolves. If the turn that
+-- just finished was a REAL turn and Peacock's 5-real-turn tally lands, INSERT an
+-- extra turn (no GS.turn increment) before the next real turn — so the counter
+-- goes e.g. 24 → Extra → 25 (never skipping). An extra turn always resumes to a
+-- real turn afterwards (the extra never counts toward the tally).
+endTurnAdvance = function()
+  local wasExtra = GS.extra_turn
+  if (not wasExtra) and Jokers and Jokers.peacock_should_extra and Jokers.peacock_should_extra(S) then
+    nextTurn(true)   -- insert the bonus extra turn (GS.turn frozen)
+  else
+    nextTurn(false)  -- normal advance (GS.turn += 1)
+  end
 end
 
 -- Discard (up to 5) and redraw same amount (respect HAND_MAX)
@@ -817,7 +830,7 @@ local function choiceOverlayClick(kind, x, y)
 
   if kind == "steal" then
     if hit then
-      local res = FX.resolve_steal(S, hit)
+      local res = FX.resolve_steal(S, hit, { playedHands = GS.playedHands, rng = love.math })
       UI.pendingChoiceJoker = nil
       resetChoiceUI()
       setStatus((res and res.msg) or "Steal resolved.")
@@ -870,7 +883,7 @@ local function choiceOverlayClick(kind, x, y)
     end
   elseif kind == "angel" then
     if hit then
-      local res = FX.resolve_angel(S, hit)
+      local res = FX.resolve_angel(S, hit, { playedHands = GS.playedHands, rng = love.math })
       resetChoiceUI()
       setStatus((res and res.msg) or "Angel resolved.")
     end
@@ -1042,6 +1055,12 @@ local function jokerMenuClick(x, y)
     if pointInRect(x, y, {x=px+10, y=ry, w=pw-20, h=JMENU_ROW_H}) then
       -- DEBUG: playtesting joker inject (bypasses the joker hand cap)
       table.insert(S.jokers.hand, def.id)
+      -- v4.4 Fix 1A: run the same acquisition side-effects as a real gain so
+      -- Fibonacci freezes its stored count (and Golden fires) on inject too.
+      if Jokers and Jokers.on_acquire then
+        Jokers.on_acquire(S, def.id, { playedHands = GS.playedHands, rng = love.math })
+      end
+      if Jokers and Jokers.sync_overcap then Jokers.sync_overcap(S) end
       UI.jokerMenuOpen = false
       setStatus("DEBUG: added "..def.name.." to joker hand.")
       return true
@@ -1065,12 +1084,8 @@ function love.load()
 end
 
 function love.update(dt)
-  -- Peacock: a bonus turn scheduled by nextTurn() fires once the current turn
-  -- has settled (avoids recursive nextTurn calls).
-  if S.jokers and S.jokers.peacock_extra_pending then
-    S.jokers.peacock_extra_pending = nil
-    nextTurn(true)  -- 2.3: extra turn — counter shows "Extra", no attack
-  end
+  -- v4.4 Fix 2: Peacock extra turns are now inserted synchronously at turn-end
+  -- (endTurnAdvance), so the old love.update scheduling/race is gone.
   -- 3.3: a joker was earned but the hand was full and it was not cap-bypass
   -- eligible — inform the player (the draw was not consumed; it stays in pool).
   if S.jokers and S.jokers.last_lost then
@@ -1373,7 +1388,7 @@ function love.keypressed(key)
 
       -- 1.2: mid-turn threshold/win check, then advance if play continues.
       if checkThresholdWin() then return end
-      nextTurn()
+      endTurnAdvance()  -- v4.4 Fix 2: may insert a Peacock extra turn
     else
       setStatus("Select 1–5 cards to play.")
     end
@@ -1552,7 +1567,7 @@ function love.keypressed(key)
       setStatus(msg)
       -- 1.2 win check, then advance the turn.
       if checkThresholdWin() then return end
-      nextTurn()
+      endTurnAdvance()  -- v4.4 Fix 2: may insert a Peacock extra turn
     end
 
   elseif key == "c" then

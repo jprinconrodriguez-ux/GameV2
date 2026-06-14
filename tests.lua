@@ -1147,7 +1147,11 @@ do
 end
 print("v4.3 #1 threshold reset of active effects: passed")
 
--- ── v4.3 #4: Peacock tally counts only real turns; extra turns don't count ────
+-- ── v4.4 Fix 2: Peacock tally — only REAL turns count; grant on every 5th ─────
+-- `peacock_should_extra` is called exactly once per real turn end (never for
+-- extra turns), so simulating 5 real turns grants on the 5th. The endTurnAdvance
+-- caller in main.lua simply skips the call on extra turns (so they never count),
+-- and inserts the extra without incrementing GS.turn (verified by inspection).
 do
   local S = {}
   Jokers.init(S, love.math)
@@ -1155,19 +1159,21 @@ do
   S.jokers.peacock_tally = 0
   -- 4 real turns: no grant yet.
   for i = 1, 4 do
-    assert(Jokers.peacock_on_turn(S, false) == false, "no extra turn before the 5th real turn (turn "..i..")")
+    assert(Jokers.peacock_should_extra(S) == false, "no extra turn before the 5th real turn (turn "..i..")")
   end
-  -- An EXTRA turn in between must not increment the tally and never grants.
-  assert(Jokers.peacock_on_turn(S, true) == false, "extra turn must not grant")
-  assert(S.jokers.peacock_tally == 4, "extra turn must NOT increment the tally")
+  assert(S.jokers.peacock_tally == 4, "tally should be 4 after 4 real turns")
   -- 5th real turn: grant.
-  assert(Jokers.peacock_on_turn(S, false) == true, "5th real turn grants an extra turn")
+  assert(Jokers.peacock_should_extra(S) == true, "5th real turn grants an extra turn")
   assert(S.jokers.peacock_tally == 5, "tally should be 5 after 5 real turns")
-  -- Without peacock_active, never grants.
+  -- 6th–9th: no grant; 10th: grant again (every 5 real turns).
+  for _ = 6, 9 do assert(Jokers.peacock_should_extra(S) == false, "no grant between milestones") end
+  assert(Jokers.peacock_should_extra(S) == true, "10th real turn grants again")
+  -- Without peacock_active, never grants and never increments.
   local S2 = {}; Jokers.init(S2, love.math)
-  assert(Jokers.peacock_on_turn(S2, false) == false, "no grant without peacock_active")
+  assert(Jokers.peacock_should_extra(S2) == false, "no grant without peacock_active")
+  assert(S2.jokers.peacock_tally == nil, "tally untouched without peacock_active")
 end
-print("v4.3 #4 peacock tally: passed")
+print("v4.4 peacock tally: passed")
 
 -- ── v4.3 #5: resolve_eye nil-pool guard returns ok=false, no crash ───────────
 do

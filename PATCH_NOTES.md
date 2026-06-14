@@ -169,13 +169,29 @@
 - **Step E (save/load):** `fibonacci_stored_count` and `overcap_count` are now
   included in the save snapshot and restored on load.
 
-### Peacock Joker (verified correct; no behavioural change needed)
-- **Bug A (tally pollution):** `Jokers.peacock_on_turn(state, isExtra)` returns
-  early on extra turns, so the 5-turn tally (`peacock_tally`) increments only on
-  real turns — already the case since v4.3.
-- **Bug B (turn skip):** `GS.turn` is incremented in exactly one place
-  (`nextTurn`, the non-extra branch); extra turns never touch it. Audited: no
-  other path increments `GS.turn`. Sequence is Turn 24 → Extra → Turn 25.
+### Fibonacci Joker — the real root cause (acquisition was bypassed)
+- The acquisition side-effects (freezing the count, and Golden auto-firing) only
+  ran inside `Jokers.gain_joker`. But jokers also enter the hand via the **debug
+  inject menu** (`table.insert` directly) and via **Steal/Angel** — those paths
+  bypassed it, so an injected/stolen Fibonacci had **no stored count and awarded
+  0** (this is the "nothing changed" symptom when testing via the menu).
+- Fix: extracted `Jokers.on_acquire(state, jid, ctx)` (freezes Fibonacci's count,
+  fires Golden) and call it from **every** path a joker enters the hand —
+  `gain_joker`, the debug inject menu, `resolve_steal`, and `resolve_angel`. The
+  badge and on-use award now work regardless of how Fibonacci was obtained.
+
+### Peacock Joker — actual turn-skip fix (previous "fix" was racy)
+- The earlier approach scheduled the extra turn inside `nextTurn` (turn START)
+  and fired it from `love.update`. That fired the extra **immediately after the
+  next real turn was set up**, overwriting/consuming it — so `GS.turn` skipped
+  (24 → Extra → 26). This was a genuine bug, not "already correct."
+- Fix: the extra turn is now decided at turn **END** in a new `endTurnAdvance()`.
+  `Jokers.peacock_should_extra(S)` is called once per real-turn end (never on an
+  extra turn); on every 5th real turn it returns true and `endTurnAdvance` calls
+  `nextTurn(true)` to **insert** an extra turn (GS.turn frozen). The following
+  turn-end always resumes with `nextTurn(false)` (GS.turn += 1). Result:
+  Turn 24 → Extra → Turn 25, no skip; extra turns never count toward the tally.
+  The `love.update` scheduling block and `peacock_extra_pending` race are gone.
 
 ### Tests
 - Reworked the Fibonacci acquisition test and the save/load round-trip to use
@@ -183,5 +199,7 @@
 - Added a v4.4 Fibonacci end-to-end test: stored count freezes at acquisition;
   use awards that many past the cap; `overcap_count` tracks the surplus; normal
   gains are blocked while over cap and resume once the hand drops to ≤ 5.
+- Rewrote the Peacock tally test for `Jokers.peacock_should_extra` (grants on the
+  5th and 10th real turn; never increments without `peacock_active`).
 - Made the "turn flow" (one-joker-per-turn) test deterministic (it previously
   depended on which random joker was drawn, an occasional false failure).
