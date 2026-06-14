@@ -143,12 +143,11 @@ local function triggerLoss()
   UI.overlay = { kind = "loss", message = "Game Over\nNo cards left to draw and the target was not reached." }
 end
 
--- Call after a draw could not be satisfied. If both the main deck and the
--- discard pile are empty (the played pile stays locked until threshold advance)
--- and neither win condition is met, end the run as a loss.
+-- v4.3 #8: Game over only when the main deck AND discard are exhausted (no draw
+-- possible) AND the player's hand is empty too. Cards in hand remain playable
+-- after the deck runs out — game over waits until the last card has been used.
 local function maybeTriggerDepletion()
-  if not deck or not deck.cards or not deck.discard then return end
-  if #deck.cards > 0 or #deck.discard > 0 then return end
+  if not Deck.is_game_over(deck, getHandSize()) then return end
   if GS.phase == "WIN" or GS.phase == "LOSS" or GS.phase == "THRESHOLD" then return end
   local won = Scoring and Scoring.is_threshold_complete and Scoring.is_threshold_complete(S)
               and Rules and Rules.isAllMarked and Rules.isAllMarked(GS)
@@ -289,23 +288,16 @@ local function advanceThreshold()
   -- Joker hand intentionally NOT reset here; jokers carry over between thresholds per the rules.
   GS.playedHands = {}  -- clear the checklist for the new tier
   mergePilesIntoDeck()
-  -- M4: strip timed effects that don't carry across thresholds, and close out
-  -- per-threshold joker state (Peacock, Architect).
-  Effects.clear_tag(S, "no_carry")
-  if S.jokers then
-    S.jokers.peacock_active = nil
-    S.jokers.peacock_extra_pending = nil
-    S.jokers.architect_site = {}      -- 2.11: building site does not carry over
-    S.jokers.architect_active = false
-    -- 2.7: jokers disabled by Steal re-enter the pool at the next threshold.
-    if S.jokers.steal_disabled and #S.jokers.steal_disabled > 0 then
-      S.jokers.pool = S.jokers.pool or {}
-      for _, id in ipairs(S.jokers.steal_disabled) do
-        table.insert(S.jokers.pool, id)
-      end
-      S.jokers.steal_disabled = {}
+  -- v4.3 #1: Steal-disabled jokers re-enter the pool, THEN every active/timed
+  -- joker effect is fully reset on threshold advance (nothing carries over).
+  if S.jokers and S.jokers.steal_disabled and #S.jokers.steal_disabled > 0 then
+    S.jokers.pool = S.jokers.pool or {}
+    for _, id in ipairs(S.jokers.steal_disabled) do
+      table.insert(S.jokers.pool, id)
     end
+    S.jokers.steal_disabled = {}
   end
+  if Jokers and Jokers.reset_active_effects then Jokers.reset_active_effects(S) end
   drawUpTo(HAND_START)
   UI.overlay = nil
   enterPrepPhase()  -- nextTurn() fires when prep ends
@@ -445,16 +437,15 @@ local function checkThresholdWin()
   return true
 end
 
--- 1.1 / 3.2: register a scored hand for the attack-match streak (S.meta.streak).
--- Extra turns are excluded entirely. Every 3rd match grants a bonus joker. Called
--- for manual plays AND joker auto-scores (Golden 2.8.2, The Flush 2.9), so the
--- streak (and any milestone joker) resolves before a threshold transition.
+-- Register a scored hand for the streak counter (S.meta.streak). Each scored hand
+-- counts as one step: manual plays, the Architect site play (#4), Golden's
+-- auto-score AND its follow-up double hand (#7), and The Flush auto-score. A
+-- missed attack resets the streak (resolveAttackMsg). Extra turns are excluded.
+-- Every 3rd step grants a bonus joker. No per-turn cap, so Golden + its follow-up
+-- each count (#7b).
 local function noteScoredHand(handName)
-  if GS.extra_turn then return end                         -- 1.1: skip extra turns
-  if not (S.combat and S.combat.current_attack) then return end
-  if handName ~= S.combat.current_attack then return end
-  if S.combat.streak_counted_this_turn then return end     -- one count per turn
-  S.combat.streak_counted_this_turn = true
+  if GS.extra_turn then return end          -- skip extra turns
+  if not (S and S.meta) then return end
   S.meta.streak = (S.meta.streak or 0) + 1
   if S.meta.streak % 3 == 0 then
     if Jokers then Jokers.gain_from_pool(S, 1, love.math, buildJokerCtx()) end
@@ -518,9 +509,9 @@ nextTurn = function(isExtra)
     GS.turn = (GS.turn or 1) + 1
   end
   setStatus(isExtra and "Peacock bonus: extra turn!" or "Your turn.")
-  -- Peacock: grant an extra turn every 5 turns while active (never on an extra
-  -- turn itself, to avoid chaining). Deferred via a flag that love.update checks.
-  if not isExtra and S.jokers and S.jokers.peacock_active and GS.turn % 5 == 0 then
+  -- 6: Peacock grants an extra turn every 5 REAL turns. The tally (in jokers.lua)
+  -- ignores extra turns, and the extra turn never increments GS.turn (no skip).
+  if Jokers and Jokers.peacock_on_turn(S, isExtra) then
     S.jokers.peacock_extra_pending = true
   end
   -- Cute Joker safety cleanup: the 6-card two-trips play only lasts the turn
@@ -904,8 +895,8 @@ local function choiceOverlayClick(kind, x, y)
   end
 end
 
--- Escape cancels Acrobat, Eye, and Steal (2.7) — nothing was committed yet.
--- Angel and Purge are commitments and cannot be canceled.
+-- Escape cancels Acrobat and Eye (nothing was committed yet). Steal is MODAL
+-- (v4.3 #2a) and cannot be canceled; Angel and Purge are commitments too.
 local function choiceOverlayCancel(kind)
   if kind == "acrobat" then
     S.jokers.acrobat_pending = nil
@@ -917,17 +908,6 @@ local function choiceOverlayCancel(kind)
     S.jokers.eye_choice_pending = nil
     resetChoiceUI()
     setStatus("Eye: canceled.")
-  elseif kind == "steal" then
-    -- 2.7: revealed jokers return to the pool; the Steal joker returns to hand
-    -- and the turn's joker use is undone.
-    FX.cancel_steal(S)
-    if UI.pendingChoiceJoker then
-      table.insert(S.jokers.hand, UI.pendingChoiceJoker)
-      UI.pendingChoiceJoker = nil
-    end
-    S.jokers.used_this_turn = false
-    resetChoiceUI()
-    setStatus("Steal: canceled.")
   end
 end
 
@@ -1267,7 +1247,9 @@ function love.keypressed(key)
   -- Escape cancels where it makes sense (Acrobat, Eye).
   local pendingKind = pendingChoiceKind()
   if pendingKind then
-    if key == "escape" then
+    -- v4.3 #2a: the Steal overlay is fully MODAL — no key dismisses it; the player
+    -- must click one of the two offered jokers. Other overlays still cancel on Esc.
+    if key == "escape" and pendingKind ~= "steal" then
       choiceOverlayCancel(pendingKind)
     elseif key == "h" and pendingKind == "acrobat" then
       UI.acrobatViewHand = not UI.acrobatViewHand  -- 2.5: toggle deck/hand view
@@ -1484,10 +1466,28 @@ function love.keypressed(key)
       else
         setStatus("Used joker.")
       end
-      -- 2.2: Food Joker — on use the +3 hand-cap bonus is removed (cards already
-      -- in hand stay). The bonus reverts automatically because Food has left the
-      -- hand (effectiveHandMax checks hand contents); clear the acquire flag.
-      if jid == "food" and S.jokers then S.jokers.food_acquired = false end
+      -- Food Joker — on use (dismissal) the +3 hand-cap bonus reverts (Food has
+      -- left the hand) AND, v4.3 #3b, 3 randomly generated standard cards are
+      -- permanently added to the main deck, then the deck is shuffled.
+      if jid == "food" and S.jokers then
+        S.jokers.food_acquired = false
+        local SUITS = {"♠","♥","♦","♣"}
+        local RANKS = {"A","2","3","4","5","6","7","8","9","10","J","Q","K"}
+        if deck and deck.cards then
+          for _ = 1, 3 do
+            table.insert(deck.cards, {
+              suit = SUITS[love.math.random(1, 4)],
+              rank = RANKS[love.math.random(1, 13)],
+            })
+          end
+          if deck.addPermanentTotal then deck:addPermanentTotal(3) end
+          for i = #deck.cards, 2, -1 do
+            local j = love.math.random(i)
+            deck.cards[i], deck.cards[j] = deck.cards[j], deck.cards[i]
+          end
+        end
+        setStatus("Food Joker used: +3 permanent cards to the deck (cap back to "..HAND_MAX..").")
+      end
       -- 2.8.2 / 2.9: a joker auto-score (Golden, The Flush) counts toward the
       -- attack-match streak and can complete the threshold mid-turn.
       if res and res.auto_score then
@@ -1531,28 +1531,34 @@ function love.keypressed(key)
     end
 
   elseif key == "p" then
-    -- Architect: play the building site as a bonus hand (does NOT end the turn)
+    -- v4.3 #4: play the Architect building site. This IS the turn's action — it
+    -- scores, can block the attack, counts toward the streak, and advances the
+    -- turn. The site closes and the Architect indicator clears only here, on P.
     if GS.phase == "MAIN" and S.jokers and S.jokers.architect_active
        and S.jokers.architect_site and #S.jokers.architect_site >= 1 then
       local site = S.jokers.architect_site
-      -- 2.11: evaluate the HIGHEST valid poker category among the site cards
-      -- (rank + suit; a flush beats a contained pair).
+      -- 2.11: evaluate the HIGHEST valid poker category among the site cards.
       local cat = Eval.best_category(site)
       if not cat then
         setStatus("Architect: site is not a valid hand yet.")
         return
       end
-      local gained = Scoring.apply_award(S, cat, site)
       GS.playedHands[cat] = true
       if Attacks then Attacks.note_played_this_turn(S, cat) end
       noteScoredHand(cat)
+      -- 1.3 order: attack penalty FIRST, then the built hand's award.
+      local atkMsg = resolveAttackMsg()
+      local gained = Scoring.apply_award(S, cat, site)
       if deck and deck.commitPlayed then deck:commitPlayed(site) end
-      -- 2.3: the building site is a one-time action — clear the site AND close the
-      -- Architect entirely after playing it.
+      -- The site is a one-time action — close the Architect entirely.
       S.jokers.architect_site = {}
       S.jokers.architect_active = false
-      setStatus("Architect: played "..cat.." from building site.  +"..tostring(gained).." pts")
-      checkThresholdWin()  -- 1.2: a site play can complete the threshold
+      local msg = "Architect: played "..cat.."  +"..tostring(gained).." pts"
+      if atkMsg ~= "" then msg = msg.."   ||   "..atkMsg end
+      setStatus(msg)
+      -- 1.2 win check, then advance the turn.
+      if checkThresholdWin() then return end
+      nextTurn()
     end
 
   elseif key == "c" then
@@ -1690,6 +1696,13 @@ function love.draw()
   if S.jokers and S.jokers.peacock_active then
     love.graphics.setColor(0.2, 0.8, 0.75)
     love.graphics.print("🦚 Peacock: extra turn every 5 turns", 400, fx_y)
+    love.graphics.setColor(1, 1, 1)
+    fx_y = fx_y + 18
+  end
+  -- 3a: Food Joker active indicator (alongside Peacock/Galaxy/Anti-Joker, etc.)
+  if Jokers and Jokers.food_in_hand(S) then
+    love.graphics.setColor(0.95, 0.7, 0.4)
+    love.graphics.print("🍔 Food Joker active (cap +3)", 400, fx_y)
     love.graphics.setColor(1, 1, 1)
     fx_y = fx_y + 18
   end

@@ -369,18 +369,16 @@ do
 end
 print("2.4 fibonacci effect: passed")
 
--- steal: sets pending state correctly
+-- steal (v4.3 #2): reveals 2 distinct ids drawn equal-weight from the registry
 do
   local S = {}
   Jokers.init(S, love.math)
-  Jokers.gain_from_pool(S, 0, love.math)  -- ensure pool exists
-  -- manually seed the pool with known ids
-  S.jokers.pool = { "bicycle", "skull", "steal" }
-  local r = FX.steal(S, {})
+  local r = FX.steal(S, { rng = love.math })
   assert(r.ok, "steal should succeed")
   assert(S.jokers.steal_choice_pending == true, "steal should set pending flag")
   assert(#S.jokers.steal_pending.ids == 2, "steal should reveal 2 jokers")
-  assert(#S.jokers.pool == 1, "steal should remove 2 from pool")
+  assert(S.jokers.steal_pending.ids[1] ~= S.jokers.steal_pending.ids[2],
+    "steal must reveal two DIFFERENT ids")
 end
 print("2.4 steal effect: passed")
 
@@ -979,27 +977,19 @@ do
 end
 print("2.11 architect best_category: passed")
 
--- ── 2.7: Steal disables the non-chosen joker (re-enters pool next threshold) ──
+-- ── 2.7: Steal keeps the chosen joker; the non-chosen one is disabled ─────────
 do
   local S = {}
   Jokers.init(S, love.math)
-  S.jokers.pool = { "bicycle", "skull", "steal" }
   FX.steal(S, { rng = love.math })
   local ids = S.jokers.steal_pending.ids
   FX.resolve_steal(S, 1)  -- keep ids[1]; ids[2] becomes disabled
+  assert(S.jokers.hand[#S.jokers.hand] == ids[1], "kept joker should land in hand")
   assert(S.jokers.steal_disabled and #S.jokers.steal_disabled == 1,
     "non-chosen joker should be queued as disabled")
   assert(S.jokers.steal_disabled[1] == ids[2], "the disabled joker must be the non-chosen one")
-  -- Cancel path returns both revealed jokers to the pool.
-  local S2 = {}
-  Jokers.init(S2, love.math)
-  S2.jokers.pool = { "bicycle", "skull", "steal" }
-  FX.steal(S2, { rng = love.math })
-  FX.cancel_steal(S2)
-  assert(#S2.jokers.pool == 3, "cancel_steal should return both jokers to the pool")
-  assert(not S2.jokers.steal_choice_pending, "cancel_steal should clear the pending flag")
 end
-print("2.7 steal disable/cancel: passed")
+print("2.7 steal disable: passed")
 
 -- ── 4.1 / 5.1: T4+ attack probability table (T4 and T5 share it; sums to 100) ─
 do
@@ -1031,20 +1021,42 @@ do
 end
 print("4.2 T4+ rarity weights: passed")
 
--- ── 5.6: Steal always reveals two DIFFERENT joker ids ────────────────────────
+-- ── 5.6 / 2b: Steal equal-weight RNG — candidates are the full drawable
+-- registry id set (no rarity weighting), excluding jokers already in hand, and
+-- the two revealed ids are always different. ────────────────────────────────
 do
   local REG = require("joker_registry")
-  for _ = 1, 200 do
+  -- Candidate list is built from REG.all ids (equal weight), not pool weights.
+  local S0 = {}
+  Jokers.init(S0, love.math)
+  local cand = Jokers.eligible_steal_ids(S0)
+  local set = {}
+  for _, id in ipairs(cand) do set[id] = true end
+  -- A common (bicycle) and a mythic (peacock) are BOTH candidates, equally.
+  assert(set["bicycle"], "common joker must be a steal candidate")
+  assert(set["peacock"], "mythic joker must be a steal candidate (equal weight)")
+  -- Excluded jokers (Devil/Invisible) never appear.
+  assert(not set["devil"] and not set["invisible"], "hidden jokers must not be candidates")
+  -- Jokers already in hand are excluded.
+  local S1 = {}; Jokers.init(S1, love.math); S1.jokers.hand = { "bicycle" }
+  local cand1 = Jokers.eligible_steal_ids(S1)
+  for _, id in ipairs(cand1) do assert(id ~= "bicycle", "hand jokers must be excluded from candidates") end
+  -- Distribution: over many draws each candidate appears (roughly) equally —
+  -- here we just assert distinctness and that low-rarity & high-rarity both show.
+  local seen = {}
+  for _ = 1, 400 do
     local S = {}
     Jokers.init(S, love.math)
-    Jokers.ensure_pool(S, love.math, 12)
     FX.steal(S, { rng = love.math })
     local ids = S.jokers.steal_pending.ids
-    assert(#ids == 2, "steal should reveal 2 jokers from a varied pool")
-    assert(ids[1] ~= ids[2], "the two revealed jokers must have different ids ("..ids[1]..")")
+    assert(#ids == 2 and ids[1] ~= ids[2], "steal reveals two different ids")
+    seen[ids[1]] = (seen[ids[1]] or 0) + 1
+    seen[ids[2]] = (seen[ids[2]] or 0) + 1
   end
+  assert(seen["bicycle"] and seen["peacock"],
+    "both a common and a mythic should appear across many equal-weight draws")
 end
-print("5.6 steal distinct ids: passed")
+print("5.6 steal equal-weight candidates: passed")
 
 -- ── 2.6: Galaxy resets the score to 0 in addition to the checklist ───────────
 do
@@ -1087,5 +1099,95 @@ do
   assert(S2.jokers.pool[1] == "skull" and S2.jokers.pool[2] == "bee", "pool lost")
 end
 print("v4.2 save/load round trip: passed")
+
+-- ═══════════════════════════ v4.3 TESTS ═══════════════════════════
+
+-- ── v4.3 #1: threshold advance resets ALL active joker effects ────────────────
+do
+  local Effects = require("effects")
+  local S = {}
+  Scoring.init(S)
+  Jokers.init(S, love.math)
+  -- Seed a broad mix of active/timed/pending/per-threshold state.
+  Effects.add(S, "purge_immunity", 5, { hands = { "Pair" }, no_carry = false }, "purge")
+  Effects.add(S, "attack_shield", 3, { no_carry = true }, "anti")
+  S.jokers.peacock_active = true
+  S.jokers.peacock_tally = 3
+  S.jokers.architect_active = true
+  S.jokers.architect_site = { {suit="♠", rank="9"} }
+  S.jokers.cute_active = true
+  S.jokers.trader_double = true
+  S.jokers.fourofclubs_active = true
+  S.jokers.flush_active = true
+  S.jokers.steal_choice_pending = true
+  S.jokers.steal_pending = { ids = { "bee" } }
+  S.jokers.eye_choice_pending = true
+  S.combat = { golden_double = "Pair", streak_counted_this_turn = true }
+
+  Jokers.reset_active_effects(S)
+
+  assert(#S.active_effects == 0, "all timed effects must be cleared (purge survived too)")
+  assert(not Effects.has(S, "purge_immunity"), "purge_immunity must be cleared")
+  assert(not Effects.has(S, "attack_shield"), "attack_shield must be cleared")
+  assert(S.jokers.peacock_active == nil, "peacock_active cleared")
+  assert(S.jokers.peacock_tally == nil, "peacock_tally cleared")
+  assert(S.jokers.architect_active == false, "architect_active cleared")
+  assert(#S.jokers.architect_site == 0, "architect_site cleared")
+  assert(S.jokers.cute_active == nil, "cute_active cleared")
+  assert(S.jokers.trader_double == nil, "trader_double cleared")
+  assert(S.jokers.fourofclubs_active == nil, "fourofclubs_active cleared")
+  assert(S.jokers.flush_active == nil, "flush_active cleared")
+  assert(S.jokers.steal_choice_pending == nil and S.jokers.steal_pending == nil, "steal flags cleared")
+  assert(S.jokers.eye_choice_pending == nil, "eye flag cleared")
+  assert(S.combat.golden_double == nil, "golden_double cleared")
+  assert(S.combat.streak_counted_this_turn == nil, "streak flag cleared")
+end
+print("v4.3 #1 threshold reset of active effects: passed")
+
+-- ── v4.3 #4: Peacock tally counts only real turns; extra turns don't count ────
+do
+  local S = {}
+  Jokers.init(S, love.math)
+  S.jokers.peacock_active = true
+  S.jokers.peacock_tally = 0
+  -- 4 real turns: no grant yet.
+  for i = 1, 4 do
+    assert(Jokers.peacock_on_turn(S, false) == false, "no extra turn before the 5th real turn (turn "..i..")")
+  end
+  -- An EXTRA turn in between must not increment the tally and never grants.
+  assert(Jokers.peacock_on_turn(S, true) == false, "extra turn must not grant")
+  assert(S.jokers.peacock_tally == 4, "extra turn must NOT increment the tally")
+  -- 5th real turn: grant.
+  assert(Jokers.peacock_on_turn(S, false) == true, "5th real turn grants an extra turn")
+  assert(S.jokers.peacock_tally == 5, "tally should be 5 after 5 real turns")
+  -- Without peacock_active, never grants.
+  local S2 = {}; Jokers.init(S2, love.math)
+  assert(Jokers.peacock_on_turn(S2, false) == false, "no grant without peacock_active")
+end
+print("v4.3 #4 peacock tally: passed")
+
+-- ── v4.3 #5: resolve_eye nil-pool guard returns ok=false, no crash ───────────
+do
+  local S = {}
+  Jokers.init(S, love.math)
+  S.jokers.eye_pending = { ids = {}, start_index = 1 }
+  S.jokers.pool = nil  -- pool vanished between overlay open and confirm
+  local r = FX.resolve_eye(S, {})
+  assert(type(r) == "table" and r.ok == false, "resolve_eye must return ok=false when pool is nil")
+end
+print("v4.3 #5 resolve_eye nil guard: passed")
+
+-- ── v4.3 #6: game over needs BOTH empty deck (and discard) AND empty hand ─────
+do
+  local deck = Deck.new(1)
+  deck.cards = {}; deck.discard = {}
+  -- Empty deck but a non-empty hand → NOT game over (cards still playable).
+  assert(Deck.is_game_over(deck, 3) == false, "non-empty hand must not be game over")
+  assert(Deck.is_game_over(deck, 0) == true, "empty deck AND empty hand is game over")
+  -- Discard still has cards → not game over even with an empty hand.
+  deck.discard = { {suit="♠", rank="A"} }
+  assert(Deck.is_game_over(deck, 0) == false, "cards in discard can still be drawn → not over")
+end
+print("v4.3 #6 game over condition: passed")
 
 print("\nAll tests passed.")

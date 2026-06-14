@@ -229,4 +229,68 @@ function J.snapshot(state)
   }
 end
 
+-- v4.3 #5: number of jokers held above the base cap of 5. While > 0, normal
+-- pool gains do not land (current_hand_cap stays 5, so gain_joker refuses), which
+-- is exactly the "over-cap jokers do not regenerate until hand ≤ 5" rule.
+function J.overcap_count(state)
+  local n = (state.jokers and state.jokers.hand and #state.jokers.hand) or 0
+  return math.max(0, n - 5)
+end
+
+-- v4.3 #2b: build the equal-weight candidate list for Steal. Every drawable
+-- joker id is equally likely (no rarity weighting), excluding jokers already in
+-- the player's hand.
+function J.eligible_steal_ids(state)
+  local exclude = {}
+  for _, jid in ipairs((state.jokers and state.jokers.hand) or {}) do exclude[jid] = true end
+  local ids = {}
+  for _, def in ipairs(REG.all) do
+    if not REG.is_excluded(def) and not exclude[def.id] then
+      table.insert(ids, def.id)
+    end
+  end
+  return ids
+end
+
+-- v4.3 #6: Peacock tally. Counts ONLY real (non-extra) turns; returns true when a
+-- new extra turn should be granted (every 5 real turns since activation). Extra
+-- turns neither increment the tally nor grant another extra (no chaining).
+function J.peacock_on_turn(state, isExtra)
+  local jk = state.jokers
+  if not (jk and jk.peacock_active) then return false end
+  if isExtra then return false end
+  jk.peacock_tally = (jk.peacock_tally or 0) + 1
+  return (jk.peacock_tally % 5) == 0
+end
+
+-- v4.3 #1: clear EVERY threshold-scoped active/timed joker effect. Called on
+-- threshold advance so nothing carries over. Exhaustive over the fields written
+-- by joker_effects.lua. Does NOT touch the joker hand itself or per-instance data
+-- still tied to held jokers (fib_counts) other than as noted.
+function J.reset_active_effects(state)
+  state.active_effects = {}  -- timed effects: anti shield, purge, cybernetic, galaxy mult
+  local jk = state.jokers
+  if jk then
+    -- pending choice flags / data
+    jk.steal_pending = nil;   jk.steal_choice_pending = nil
+    jk.acrobat_pending = nil; jk.acrobat_choice_pending = nil
+    jk.eye_pending = nil;     jk.eye_choice_pending = nil
+    jk.angel_pending = nil;   jk.angel_choice_pending = nil
+    jk.purge_pending = nil;   jk.purge_selected = nil
+    -- per-threshold flags
+    jk.architect_active = false; jk.architect_site = {}
+    jk.peacock_active = nil;     jk.peacock_extra_pending = nil; jk.peacock_tally = nil
+    jk.cute_active = nil
+    jk.flush_active = nil
+    jk.trader_double = nil
+    jk.fourofclubs_active = nil
+    jk.last_lost = nil
+  end
+  if state.combat then
+    state.combat.golden_double = nil
+    state.combat.golden_streak_pending = nil
+    state.combat.streak_counted_this_turn = nil
+  end
+end
+
 return J

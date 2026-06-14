@@ -91,6 +91,15 @@ end
         end
 
 
+-- v4.3 #8: the run is over only when there are NO cards left to draw (both the
+-- main deck and discard are empty) AND the player's hand is empty too. Cards in
+-- hand remain playable after the deck runs out.
+function Deck.is_game_over(deck, hand_size)
+  if not deck then return false end
+  local no_draw = (#(deck.cards or {}) == 0) and (#(deck.discard or {}) == 0)
+  return no_draw and (hand_size or 0) == 0
+end
+
 -- === SAVE/LOAD HELPERS ===
 local function _copyCard(c) return { suit = c.suit, rank = c.rank } end
 

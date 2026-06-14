@@ -87,26 +87,22 @@ local function hand_cap(state)
 end
 
 -- ── Steal (Rare) ─────────────────────────────────────────────────────────────
--- 2.7: Draw 2 jokers from the pool. Player keeps 1 (to hand); the other is
--- disabled for the current threshold (re-enters the pool at the next threshold,
--- via main.lua advanceThreshold). The overlay is fully closable; closing without
--- a pick cancels the use (handled by E.cancel_steal in main.lua).
+-- v4.3 #2: reveal 2 DIFFERENT jokers chosen with EQUAL probability across all
+-- drawable joker ids (no rarity weighting), excluding jokers already in hand.
+-- The overlay is fully modal (main.lua blocks all other input); the player MUST
+-- pick one. The non-kept joker is disabled for the current threshold.
 function E.steal(state, ctx)
   local J = require("jokers")
-  J.ensure_pool(state, ctx and ctx.rng, 2)
-  local pool = state.jokers.pool or {}
+  local rng = ctx and ctx.rng
+  local ids = J.eligible_steal_ids(state)
   local revealed = {}
-  -- 2.1: the two revealed jokers must be DIFFERENT ids (drawn from different
-  -- positions). Take the top card, then the nearest card below it with a
-  -- different id. If the pool offers only one unique id, reveal just that one.
-  if #pool > 0 then
-    table.insert(revealed, table.remove(pool))  -- top
-    local pick_pos
-    for i = #pool, 1, -1 do
-      if pool[i] ~= revealed[1] then pick_pos = i break end
-    end
-    if pick_pos then
-      table.insert(revealed, table.remove(pool, pick_pos))
+  if #ids >= 1 then
+    local i1 = rand_index(rng, #ids)
+    table.insert(revealed, ids[i1])
+    table.remove(ids, i1)
+    if #ids >= 1 then
+      local i2 = rand_index(rng, #ids)
+      table.insert(revealed, ids[i2])
     end
   end
   state.jokers.steal_pending = { ids = revealed }
@@ -222,9 +218,11 @@ end
 -- Resolve an Eye rearrange. new_order is the reordered list of ids (top-first,
 -- same orientation as eye_pending.ids). Writes them back into the same slots.
 function E.resolve_eye(state, new_order)
-  local pending = state.jokers.eye_pending
+  -- v4.3 #9: guard against nil joker state / pool (crash fix at joker_effects:190).
+  local pending = state.jokers and state.jokers.eye_pending
   if not pending then return { ok=false, msg="Eye: nothing pending." } end
-  local pool = state.jokers.pool or {}  -- 2.1: never dereference a nil pool
+  local pool = state.jokers and state.jokers.pool
+  if not pool then return { ok=false, err="No joker pool available." } end
   local n = #pool
   -- ids[1] corresponds to pool[n], ids[2] to pool[n-1], ... down to start_index.
   for k, id in ipairs(new_order or {}) do
@@ -477,6 +475,7 @@ end
 -- scheduling lives in main.lua (nextTurn/love.update); cleared on threshold advance.
 function E.peacock(state, ctx)
   state.jokers.peacock_active = true
+  state.jokers.peacock_tally = 0  -- 6: count real turns from activation
   return { ok=true, msg="Peacock: extra turn every 5 turns this threshold." }
 end
 

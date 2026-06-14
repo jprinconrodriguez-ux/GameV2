@@ -81,3 +81,69 @@
   `main.lua`'s update/turn loop, which requires LÖVE and isn't exercised by the
   headless suite — verified by inspection (consistent with existing M4 notes).
 - Food's +3 applies to the **card** hand cap (HAND_MAX), per 2.2/v1 §2.9.
+
+## v4.3 — 2026-06-14
+
+### New Rule
+- **Active joker effects fully reset on threshold advance.** A new
+  `Jokers.reset_active_effects(S)` (jokers.lua) clears the entire timed-effect
+  list (`S.active_effects`: anti-shield, purge, cybernetic, galaxy multiplier),
+  all `_pending` choice flags (steal/acrobat/eye/angel/purge), and every
+  per-threshold flag (architect, peacock + tally, cute, flush, trader,
+  fourofclubs, golden double/streak). Called from `advanceThreshold()` after
+  `mergePilesIntoDeck()`. This supersedes the old `no_carry` partial clear —
+  nothing carries over now (e.g. Purge's previously-carrying immunity is cleared).
+
+### Bug Fixes
+- **Steal Joker (2):** (2a) The choice overlay is now fully **modal** — Escape/C
+  and all other keys are ignored while `steal_choice_pending`; the player must
+  click one of the two offered jokers. (2b) The two options are now drawn with
+  **equal probability across all rarities** — candidates come from the full
+  drawable registry id set (`Jokers.eligible_steal_ids`, excludes hidden jokers
+  and jokers already in hand), not the rarity-weighted pool. Normal joker
+  acquisition still uses the weighted pool.
+- **Food Joker (3):** (3a) Now shows a "🍔 Food Joker active (cap +3)" indicator
+  in the corner alongside Peacock/Galaxy/Anti-Joker. (3b) On use/dismissal it
+  permanently adds **3 randomly generated standard cards** to `deck.cards` and
+  shuffles the deck (the acquisition +3-cards-to-hand / cap +3 behaviour is
+  unchanged).
+- **Architect Joker (4):** Building site and active indicator now persist after
+  activation and only close on **P**. Playing the site now resolves as the turn's
+  action: it scores, can block the matching attack (penalty resolved first per
+  the turn order), counts toward the streak, then advances the turn.
+- **Fibonacci Joker (5):** Confirmed working — stores the checked-category count
+  at acquisition (`fib_counts`, shown as a corner badge), awards that many jokers
+  on use (clamped to 8) bypassing the 5-cap. Over-cap jokers don't regenerate
+  because `current_hand_cap` stays 5, so normal gains refuse while the hand is
+  above 5 (`Jokers.overcap_count` exposes the surplus for UI/saves).
+- **Peacock Joker (6):** Extra turns no longer count toward the 5-turn tally and
+  the turn number no longer skips. The tally now lives in
+  `Jokers.peacock_on_turn(state, isExtra)`, which increments only on real turns
+  and grants on every 5th; `GS.turn` still only increments on non-extra turns.
+- **Golden Joker (7):** Using Golden now increments the streak, and the follow-up
+  double-points hand also increments it (the per-turn streak cap was removed, so
+  both steps count).
+- **Game Over (8):** Now triggers only when the deck **and** discard are empty
+  **and** the hand is empty. Cards in hand remain playable after the deck runs
+  out (`Deck.is_game_over(deck, hand_size)`).
+- **`resolve_eye` crash (9):** Added nil guards on `state.jokers` and
+  `state.jokers.pool`; returns `{ ok=false }` instead of crashing when the pool
+  is nil.
+
+### Balance / Data (verified, unchanged)
+- T4+ attack probabilities: High Card 11, Pair 12, Two Pair 12, Three of a Kind
+  13, Flush 14, Straight 13, Full House 14, Four of a Kind 11 (sum 100).
+- Pool rarity weights (T1–T3): Common 29, Uncommon 24, Rare 18, Epic 13,
+  Legendary 10, Mythic 6.
+
+### Tests
+- Updated the Steal tests for the equal-weight model (no pool consumption); added
+  v4.3 tests: #1 threshold reset of active effects, #4 Peacock tally, #5
+  resolve_eye nil guard, #6 game-over condition, and #2/5.6 equal-weight Steal
+  candidates. Full suite green.
+
+### Notes / Not Headless-Testable
+- Steal overlay modality (2a) and the Architect P-play turn advance (4) live in
+  `main.lua` input/turn loop; verified by inspection. The underlying logic
+  (equal-weight candidates, reset, peacock tally, game-over predicate) is unit
+  tested.
